@@ -21,7 +21,38 @@ if ( ! function_exists( 'get_juiz_sps' ) ) {
 	function get_juiz_sps( $networks = array(), $counters = 0, $is_current_page_url = 0, $is_shortcode = 0, $url_to_share = NULL ) {
 		global $post;
 
-		$show_me = ( get_post_meta( $post->ID, '_jsps_metabox_hide_buttons', true) == 'on' ) ? false : true;
+		$has_post = $post instanceof WP_Post;
+
+		if ( ! $has_post ) {
+			/**
+			 * Whether the buttons are rendered when there is no current post (404 page, outside of the loop…).
+			 * In that case the current page URL and the document title are shared, without counters.
+			 *
+			 * @hook jsps_render_without_post
+			 *
+			 * @since  2.4.0 First version
+			 * @param  {boolean} $render        Default: `true` for a shortcode, a custom URL or "current page" sharing, `false` otherwise.
+			 * @param  {array}   $networks      The networks asked.
+			 * @param  {int}     $is_shortcode  `1` if called by the shortcode.
+			 * @param  {string}  $url_to_share  `permalink` | `siteurl` | &lt;custom_url&gt; | null
+			 * @return {boolean} `true` to render the buttons.
+			 */
+			$render = apply_filters( 'jsps_render_without_post', (bool) ( $is_shortcode || $url_to_share || $is_current_page_url ), $networks, $is_shortcode, $url_to_share );
+
+			if ( ! $render ) {
+				return '';
+			}
+		}
+
+		$post_id    = $has_post ? (int) $post->ID : 0;
+		$post_title = $has_post ? $post->post_title : wp_get_document_title();
+
+		// Assets are loaded on demand when needed (see the juiz_sps_assets_loading option).
+		if ( function_exists( 'jsps_enqueue_front_assets' ) ) {
+			jsps_enqueue_front_assets();
+		}
+
+		$show_me = ( $has_post && get_post_meta( $post_id, '_jsps_metabox_hide_buttons', true) == 'on' ) ? false : true;
 		$show_me = $is_shortcode ? true : $show_me;
 
 		// Show buttons only if post meta doesn't ask to hide it and if it's not a shortcode.
@@ -43,7 +74,7 @@ if ( ! function_exists( 'get_juiz_sps' ) ) {
 			}
 		}
 
-		$url = $post ? get_permalink() : juiz_sf_get_current_url( 'raw' );
+		$url = $has_post ? get_permalink() : juiz_sf_get_current_url( 'raw' );
 		$url = ( $url_needed_by_user == false ) ? $url : $url_needed_by_user;
 
 		if ( $is_current_page_url &&  $url_needed_by_user == false ) {
@@ -69,11 +100,16 @@ if ( ! function_exists( 'get_juiz_sps' ) ) {
 		$url = apply_filters( 'juiz_sps_the_shared_permalink', $url, $is_current_page_url, $url_to_share );
 
 		// Texts and Image to share
-		$text    = wp_strip_all_tags( esc_attr( rawurlencode( $post->post_title ) ) );
-		$excerpt = rawurlencode( wp_strip_all_tags( $post->post_excerpt ) );
-		$excerpt = empty( $excerpt ) ? rawurlencode( jsps_get_excerpt( $post ) . '…' ) : $excerpt;
-		
-		$image = has_post_thumbnail( $post->ID ) ? wp_get_attachment_image_src( get_post_thumbnail_id( $post->ID ), 'single-post-thumbnail' ) : '';
+		$text = wp_strip_all_tags( esc_attr( rawurlencode( $post_title ) ) );
+
+		// Never leak the content of a password protected post into share links.
+		$is_protected = $has_post ? post_password_required( $post ) : true;
+
+		// Computed once, used by several networks.
+		$plain_excerpt = $is_protected ? '' : jsps_get_excerpt( $post );
+		$excerpt       = '' === $plain_excerpt ? '' : rawurlencode( $plain_excerpt . ( '' === trim( $post->post_excerpt ) ? '…' : '' ) );
+
+		$image = $has_post && has_post_thumbnail( $post_id ) ? wp_get_attachment_image_src( get_post_thumbnail_id( $post_id ), 'single-post-thumbnail' ) : '';
 
 		/**
 		 * Sets the word to be used next to the total when counters are activated.
@@ -267,6 +303,10 @@ if ( ! function_exists( 'get_juiz_sps' ) ) {
 		$juiz_sps_hidden_name_class = ( isset( $juiz_sps_options['juiz_sps_hide_social_name'] ) && $juiz_sps_options['juiz_sps_hide_social_name'] == 1 ) ? ' juiz_sps_hide_name' : '';
 		$juiz_sps_compact_name_class = ( isset( $juiz_sps_options['juiz_sps_compact_display'] ) && $juiz_sps_options['juiz_sps_compact_display'] == 1 ) ? ' juiz_sps_compact' : '';
 		$container_classes .= ( intval( $counters ) == 1 ) ? ' juiz_sps_counters' : '';
+
+		// Icons rendering (since 2.5.0): SVG icons, or the legacy icon font.
+		$svg_icons          = 'svg' === jsps_get_icon_rendering_mode();
+		$container_classes .= $svg_icons ? ' jsps-svg-icons' : '';
 		$container_classes .= ( isset( $juiz_sps_options['juiz_sps_counter_option'] ) ) ? ' counters_' . $juiz_sps_options['juiz_sps_counter_option'] : ' counters_both';
 
 		// Other options.
@@ -275,8 +315,8 @@ if ( ! function_exists( 'get_juiz_sps' ) ) {
 
 		// Starting markup.
 		$juiz_sps_content = $before_the_sps_content;
-		$juiz_sps_content .= "\n" . '<' . $div . ' class="juiz_sps_links ' . esc_attr( $container_classes ) . ' juiz_sps_displayed_' . $juiz_sps_display_where . '" data-post-id="' . $post -> ID . '">';
-		$juiz_sps_content .= $hide_intro_phrase ? '' : "\n" . '<' . $p . ' class="screen-reader-text juiz_sps_maybe_hidden_text">' . $share_the_post_sentence . ' "' . wp_strip_all_tags( get_the_title() ) . '"</' . $p . '>' . "\n";
+		$juiz_sps_content .= "\n" . '<' . $div . ' class="juiz_sps_links ' . esc_attr( $container_classes ) . ' juiz_sps_displayed_' . esc_attr( $juiz_sps_display_where ) . '"' . ( $post_id ? ' data-post-id="' . $post_id . '"' : '' ) . '>';
+		$juiz_sps_content .= $hide_intro_phrase ? '' : "\n" . '<' . $p . ' class="screen-reader-text juiz_sps_maybe_hidden_text">' . $share_the_post_sentence . ' "' . wp_strip_all_tags( $has_post ? get_the_title( $post ) : esc_html( $post_title ) ) . '"</' . $p . '>' . "\n";
 		$juiz_sps_content .= $before_the_list;
 		$juiz_sps_content .= "\n\t" . '<' . $ul . ' class="juiz_sps_links_list' . esc_attr( $juiz_sps_hidden_name_class ) . esc_attr( $juiz_sps_compact_name_class ) . '" onclick="void(0);">';
 		$juiz_sps_content .= $before_first_i;
@@ -304,6 +344,9 @@ if ( ! function_exists( 'get_juiz_sps' ) ) {
 		// Get displayable (not necessarily displayed) Buttons
 		$sorted_networks = jsps_get_displayable_networks( $juiz_sps_networks, $order );
 
+		// Base URL, so a per-network filter below doesn't leak into the next networks.
+		$base_url = $url;
+
 		// Each links (come from options or manual array)
 		foreach( $sorted_networks as $k => $v ) {
 			
@@ -312,7 +355,7 @@ if ( ! function_exists( 'get_juiz_sps' ) ) {
 				continue;
 			}
 
-			$api_link = get_permalink( $post->ID );
+			$api_link = $has_post ? get_permalink( $post_id ) : $url;
 			$api_text = '';
 
 			/**
@@ -331,7 +374,7 @@ if ( ! function_exists( 'get_juiz_sps' ) ) {
 		 	 * @return {string} The URL to be shared on the specific network. You don't need to sanitize or urlencode it, the after that.
 		 	 *
 			 */
-			$url = apply_filters( 'juiz_sps_the_shared_permalink_for_' . $k, $url, $is_current_page_url, $url_to_share );
+			$url = apply_filters( 'juiz_sps_the_shared_permalink_for_' . $k, $base_url, $is_current_page_url, $url_to_share );
 
 			$nw_name  = isset( $v['name'] ) ? $v['name'] : $k;
 
@@ -405,7 +448,7 @@ if ( ! function_exists( 'get_juiz_sps' ) ) {
 					break;
 				
 				case 'haneta' :
-					$api_link = 'http://b.hatena.ne.jp/bookmarklet?url=' . urlencode( $url ) . '&btitle=' . $text;
+					$api_link = 'https://b.hatena.ne.jp/bookmarklet?url=' . urlencode( $url ) . '&btitle=' . $text;
 					break;
 
 				case 'facebook' :
@@ -414,11 +457,15 @@ if ( ! function_exists( 'get_juiz_sps' ) ) {
 
 				case 'pinterest' :
 					if ( $image != '' && $force_pinterest_snif == 0 ) {
-						$api_link = 'https://pinterest.com/pin/create/bookmarklet/?url=' . urlencode( $url ) . '&amp;media=' . $image[0];
-						//$api_link = 'https://pinterest.com/pin/create/button/?media=' . $image[0] . '&amp;url=' . urlencode( $url ) . '&amp;title=' . get_the_title() . '&amp;description=' . $excerpt;
+						$api_link = 'https://pinterest.com/pin/create/bookmarklet/?url=' . urlencode( $url ) . '&amp;media=' . urlencode( $image[0] );
 					}
 					else {
-						$api_link = "javascript:void((function(){var%20e=document.createElement('script');e.setAttribute('type','text/javascript');e.setAttribute('charset','UTF-8');e.setAttribute('src','//assets.pinterest.com/js/pinmarklet.js?r='+Math.random()*99999999);document.body.appendChild(e)})());";
+						// Without JS: Pinterest page (it picks the images of the shared page).
+						// With JS: the "pick an image" script (CSP: allow assets.pinterest.com in script-src).
+						$api_link = 'https://www.pinterest.com/pin/create/button/?url=' . urlencode( $url ) . '&amp;description=' . $text;
+
+						// Flag only: the script URL comes from the server (jsps.pinmarkletSrc), see jsps_get_pinmarklet_url().
+						$more_link_attr = '' !== jsps_get_pinmarklet_url() ? 'data-nobs-pinmarklet="true"' : '';
 					}
 					$api_text = apply_filters( 'juiz_sps_share_text_for_' . $k, __( 'Share an image of this article on Pinterest', 'juiz-social-post-sharer' ) );
 					break;
@@ -448,7 +495,7 @@ if ( ! function_exists( 'get_juiz_sps' ) ) {
 					break;
 
 				case 'telegram':
-					$api_link = 'https://telegram.me/share/url?url=' . urlencode( '"' ) . '&text=' . $text;
+					$api_link = 'https://telegram.me/share/url?url=' . urlencode( $url ) . '&text=' . $text;
 					break;
 
 				/*case 'pocket':
@@ -469,7 +516,7 @@ if ( ! function_exists( 'get_juiz_sps' ) ) {
 
 				case 'weibo':
 					// title tips by Aili (thank you ;p)
-					$simplecontent = $text . esc_attr( urlencode( " : " . mb_substr( strip_tags( $post->post_content ), 0, 90, 'utf-8') ) );
+					$simplecontent = $is_protected || ! $has_post ? $text : $text . esc_attr( urlencode( " : " . mb_substr( strip_tags( $post->post_content ), 0, 90, 'utf-8') ) );
 					$api_link = 'http://service.weibo.com/share/share.php?title=' . $simplecontent . '&amp;url=' . urlencode( $url );
 					break;
 
@@ -506,37 +553,52 @@ if ( ! function_exists( 'get_juiz_sps' ) ) {
 					$button = 'button';
 					$api_text = apply_filters( 'juiz_sps_share_text_for_' . $k, __( 'Share on your favorite apps', 'juiz-social-post-sharer') );
 					$more_item_attr = 'style="display:none;"';
-					
-					$code_before_end_li = '<script id="nobs-share-buttons-share-api">
+
+					$share_api_plain = html_entity_decode( wp_strip_all_tags( $post_title ), ENT_QUOTES, get_bloginfo( 'charset' ) );
+					$share_api_desc  = html_entity_decode( $plain_excerpt, ENT_QUOTES, get_bloginfo( 'charset' ) );
+
+					/**
+					 * Data given to the browser Share API (`navigator.share()`) by the Share API button.
+					 *
+					 * @hook jsps_share_api_data
+					 *
+					 * @since  2.4.0 First version
+					 * @param  {array}   $data        The data shared.
+					 * @param  {string}  $data.title  The title (plain text).
+					 * @param  {string}  $data.text   The text (plain text).
+					 * @param  {string}  $data.url    The URL shared (the post URL, or the current page URL).
+					 * @param  {object}  $post        The WP Post object (or null).
+					 * @return {array}   The data shared.
+					 */
+					$share_api_data = apply_filters( 'jsps_share_api_data', array(
+						'title' => $share_api_plain,
+						'text'  => $share_api_plain . ( '' !== $share_api_desc ? ' - ' . $share_api_desc : '' ),
+						'url'   => $url,
+					), $has_post ? $post : null );
+
+					// Handled by the main JS (no inline script: CSP friendly). Hidden until navigator.share exists.
+					$more_link_attr = 'data-share-title="' . esc_attr( $share_api_data['title'] ) . '" data-share-text="' . esc_attr( $share_api_data['text'] ) . '" data-share-url="' . esc_url( $share_api_data['url'] ) . '"';
+
+					// Legacy inline script, only when the main JS file was removed (juiz_sps_use_main_js).
+					if ( ! apply_filters( 'juiz_sps_use_main_js', true ) ) {
+						$code_before_end_li = '<script>
 					window.addEventListener("DOMContentLoaded", function(){
 						if ( navigator.share ) {
-							let shareurl = document.location.href;
-							let btns = document.querySelectorAll(".juiz_sps_link_shareapi button:not([data-bound])");
-							const canon = document.querySelector("link[rel=canonical]");
-
-							if (canon !== null) {
-								shareurl = canon.href;
-							}
-
-							btns.forEach(function(el) {
+							document.querySelectorAll(".juiz_sps_link_shareapi button[data-share-url]:not([data-bound])").forEach(function(el) {
 								el.closest(".juiz_sps_link_shareapi").removeAttribute( "style" );
 								el.setAttribute( "data-bound", "true" );
-								el.addEventListener("click", async () => {
-									try {
-										await navigator.share({
-											title: "' . esc_js ( esc_attr( $post->post_title ) ) . '",
-											text: "' . esc_js( esc_attr( $post->post_title ) ) . ' - ' . esc_js( esc_attr( jsps_get_excerpt( $post ) ) ) . '",
-											url: shareurl,
-										});
-										console.info("Nobs: Successful share");
-									} catch(err) {
-										console.warn("Nobs: Error sharing", error);
-									}
+								el.addEventListener("click", function() {
+									navigator.share({
+										title: el.getAttribute("data-share-title"),
+										text: el.getAttribute("data-share-text"),
+										url: el.getAttribute("data-share-url")
+									}).catch(function(err) { console.warn("Nobs: Error sharing", err); });
 								});
 							});
 						}
 					});
 					</script>';
+					}
 
 					break;
 
@@ -640,7 +702,15 @@ if ( ! function_exists( 'get_juiz_sps' ) ) {
 			 */
 			$item_content .= apply_filters( 'juiz_sps_code_before_icon', $code_before_icon );
 
-			$item_content .= '<span class="juiz_sps_icon jsps-' . esc_attr( $k ) . '">' . jsps_get_network_html_icon( $k, $v, true ) . '</span>';
+			// SVG mode: core icon, unless the network uses another icon (custom network, icon changed by a filter).
+			$own_icon  = ! isset( $v['icon'] ) || 0 === strpos( (string) $v['icon'], JUIZ_SPS_PLUGIN_URL . 'skins/common/icons/' );
+			$core_svg  = $svg_icons && $own_icon ? jsps_get_svg_icon_markup( $k ) : '';
+			$icon_html = '' !== $core_svg
+				// Same filter as in jsps_get_network_html_icon() (documented in inc/utilities.php).
+				? apply_filters( 'jsps_get_network_html_icon', $core_svg, $k, $v, true )
+				: jsps_get_network_html_icon( $k, $v, true );
+
+			$item_content .= '<span class="juiz_sps_icon jsps-' . esc_attr( $k ) . '">' . $icon_html . '</span>';
 
 			/**
 			 * Adds code content between the .juiz_sps_icon and .juiz_sps_network_name elements.
@@ -722,7 +792,7 @@ if ( ! function_exists( 'get_juiz_sps' ) ) {
 
 		// no data-* attribute if user markup is not HTML5 :/
 		// TODO: 2025 note, maybe replace that one day :D
-		$hidden_info = '<input type="hidden" class="juiz_sps_info_plugin_url" value="' . JUIZ_SPS_PLUGIN_URL . '" /><input type="hidden" class="juiz_sps_info_permalink" value="' . get_permalink( $post -> ID ) . '" /><input type="hidden" class="juiz_sps_info_post_id" value="' . $post -> ID . '" />';
+		$hidden_info = '<input type="hidden" class="juiz_sps_info_plugin_url" value="' . esc_url( JUIZ_SPS_PLUGIN_URL ) . '" /><input type="hidden" class="juiz_sps_info_permalink" value="' . esc_url( $has_post ? get_permalink( $post_id ) : $url ) . '" /><input type="hidden" class="juiz_sps_info_post_id" value="' . $post_id . '" />';
 
 		$juiz_sps_content .= $after_last_i;
 
@@ -792,7 +862,31 @@ if ( apply_filters( 'juiz_sps_buttons_in_excerpt', false ) ) {
 
 if ( ! function_exists( 'juiz_sps_print_links' ) ) {
 	function juiz_sps_print_links( $content ) {
-		
+
+		// Auto-generated excerpts run `the_content`: buttons (and their texts) must not end up inside them.
+		if ( doing_filter( 'get_the_excerpt' ) || doing_filter( 'wp_trim_excerpt' ) ) {
+			return $content;
+		}
+
+		/**
+		 * Only add the buttons to the content of the main loop (not to widgets, related posts, etc.).
+		 * Off by default to keep the behavior of previous versions.
+		 *
+		 * @hook jsps_require_main_loop
+		 *
+		 * @since  2.4.0 First version
+		 * @param  {boolean} $required=false `true` to only print the buttons in the main loop.
+		 * @return {boolean}
+		 */
+		if ( apply_filters( 'jsps_require_main_loop', false ) && ! ( in_the_loop() && is_main_query() ) ) {
+			return $content;
+		}
+
+		// WP Job Manager prints the buttons itself on single job listings (see wp-job-manager.php).
+		if ( jsps_wpjm_handles_current_content() ) {
+			return $content;
+		}
+
 		$juiz_sps_options = jsps_get_option();
 
 		if ( isset( $juiz_sps_options['juiz_sps_display_in_types'] ) ) {
@@ -800,10 +894,10 @@ if ( ! function_exists( 'juiz_sps_print_links' ) ) {
 			// write buttons only if administrator checked this type
 			$is_all_lists = in_array( 'all_lists', $juiz_sps_options['juiz_sps_display_in_types'] );
 			$singular_options = $juiz_sps_options['juiz_sps_display_in_types'];
-			unset( $singular_options['all_lists'] );
+			$singular_options = array_values( array_diff( (array) $singular_options, array( 'all_lists' ) ) );
 
 			$is_lists_authorized = ( is_archive() || is_front_page() || is_search() || is_tag() || is_post_type_archive() || is_home()) && $is_all_lists ? true : false;
-			$is_singular = is_singular( $singular_options );
+			$is_singular = ! empty( $singular_options ) && is_singular( $singular_options );
 
 			if ( $is_singular || $is_lists_authorized ) {
 

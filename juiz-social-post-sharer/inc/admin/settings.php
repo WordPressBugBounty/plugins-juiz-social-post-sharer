@@ -78,6 +78,8 @@ function add_juiz_sps_plugin_options() {
 	add_settings_field( 'juiz_sps_counter', __( 'Display counter of sharing?', 'juiz-social-post-sharer' ) . '<br /><em>(' . __( 'uses JavaScript', 'juiz-social-post-sharer' ) . ')</em>', 'juiz_sps_setting_radio_counter', JUIZ_SPS_SLUG, 'juiz_sps_plugin_advanced' );
 	add_settings_field( 'juiz_sps_counter_option', __( 'For this counter, you want to display:', 'juiz-social-post-sharer' ), 'juiz_sps_setting_radio_counter_option', JUIZ_SPS_SLUG, 'juiz_sps_plugin_advanced' );
 	add_settings_field( 'juiz_sps_use_css', __( 'Use your own CSS file(s)?', 'juiz-social-post-sharer' ) . '<br /><em>(' . __( 'This option will make the plugin not loading the modal, or skin CSS file anymore. Good if you have a piece of CSS in your style.css Theme file.', 'juiz-social-post-sharer' ) . ')</em>', 'juiz_sps_setting_radio_use_css', JUIZ_SPS_SLUG, 'juiz_sps_plugin_advanced' );
+	add_settings_field( 'juiz_sps_icon_rendering', __( 'How to display the icons?', 'juiz-social-post-sharer' ) . '<br /><em>(' . __( 'SVG icons are sharper and lighter. Keep the icon font if your theme or your custom skin styles the icons of the font.', 'juiz-social-post-sharer' ) . ')</em>', 'juiz_sps_setting_radio_icon_rendering', JUIZ_SPS_SLUG, 'juiz_sps_plugin_advanced' );
+	add_settings_field( 'juiz_sps_assets_loading', __( 'Where to load the plugin CSS & JS files?', 'juiz-social-post-sharer' ) . '<br /><em>(' . __( 'Loading them only where buttons are displayed makes the other pages lighter. If your theme displays buttons from a template file, it will still work, but the buttons style may load a bit later.', 'juiz-social-post-sharer' ) . ')</em>', 'juiz_sps_setting_radio_assets_loading', JUIZ_SPS_SLUG, 'juiz_sps_plugin_advanced' );
 	add_settings_field( 'juiz_sps_temp_submit_3', get_submit_button( __( 'Save Changes' ), 'primary' ), '__return_empty_string', JUIZ_SPS_SLUG, 'juiz_sps_plugin_advanced' );
 
 	/**
@@ -123,8 +125,26 @@ function juiz_sps_sanitize( $options ) {
 
 		$newoptions['juiz_sps_networks'] = $all_networks;
 
+	} elseif ( isset( $options['juiz_sps_networks'] ) && is_array( $options['juiz_sps_networks'] ) ) {
+		// Full network array (AJAX order save, or re-save of stored options).
+		// Rebuild it from the registered networks: only the visibility is user data,
+		// everything else (name, icon, api_url…) comes from code, never from the request.
+		$all_networks = jsps_get_all_registered_networks();
+
+		foreach ( $all_networks as $k => $v ) {
+			$sent = isset( $options['juiz_sps_networks'][ $k ] ) && is_array( $options['juiz_sps_networks'][ $k ] ) ? $options['juiz_sps_networks'][ $k ] : array();
+
+			if ( isset( $sent['visible'] ) ) {
+				$all_networks[ $k ]['visible'] = (int) $sent['visible'] === 1 ? 1 : 0;
+			} elseif ( isset( $sent[0] ) ) {
+				// Old format (< 2.0.0): array( visible, name ).
+				$all_networks[ $k ]['visible'] = (int) $sent[0] === 1 ? 1 : 0;
+			}
+		}
+
+		$newoptions['juiz_sps_networks'] = $all_networks;
 	} else {
-		$newoptions['juiz_sps_networks'] = isset( $options['juiz_sps_networks'] ) ? $options['juiz_sps_networks'] : jsps_get_old_network_array();
+		$newoptions['juiz_sps_networks'] = jsps_get_old_network_array();
 	}
 
 	$newoptions['juiz_sps_style'] = isset( $options['juiz_sps_style'] ) ? esc_attr( $options['juiz_sps_style'] ) : 8;
@@ -139,8 +159,13 @@ function juiz_sps_sanitize( $options ) {
 	$newoptions['juiz_sps_mail_subject'] = isset( $options['juiz_sps_mail_subject'] ) ?sanitize_text_field( $options['juiz_sps_mail_subject'] ) : '';
 	$newoptions['juiz_sps_mail_body'] = isset( $options['juiz_sps_mail_body'] ) ?sanitize_text_field( $options['juiz_sps_mail_body'] ) : '';
 
-	if ( isset( $options['juiz_sps_display_in_types'] ) && is_array( $options['juiz_sps_display_in_types'] ) && count( $options['juiz_sps_display_in_types'] ) > 0 ) {
-		$newoptions['juiz_sps_display_in_types'] = $options['juiz_sps_display_in_types'];
+	// Keep only existing post types (and the "all lists" pseudo type).
+	$display_in_types = isset( $options['juiz_sps_display_in_types'] ) && is_array( $options['juiz_sps_display_in_types'] )
+		? array_values( array_intersect( array_filter( $options['juiz_sps_display_in_types'], 'is_string' ), array_merge( array_values( get_post_types() ), array( 'all_lists' ) ) ) )
+		: array();
+
+	if ( count( $display_in_types ) > 0 ) {
+		$newoptions['juiz_sps_display_in_types'] = $display_in_types;
 	} else {
 		wp_redirect( admin_url( 'options-general.php?page=' . JUIZ_SPS_SLUG . '&message=1337' ) );
 		exit;
@@ -157,7 +182,13 @@ function juiz_sps_sanitize( $options ) {
 	// new options (2.0.0)
 	$newoptions['juiz_sps_css_files'] = isset( $options['juiz_sps_css_files'] ) && in_array( $options['juiz_sps_css_files'], array( 'both', 'nope', 'buttons', 'modal' ) ) ? $options['juiz_sps_css_files'] : 'nope';
 
-	$newoptions['juiz_sps_order'] = isset( $options['juiz_sps_order'] ) && is_array( $options['juiz_sps_order'] ) ? $options['juiz_sps_order'] : array();
+	// new options (2.5.0) - Existing sites without the value keep the icon font.
+	$newoptions['juiz_sps_icon_rendering'] = isset( $options['juiz_sps_icon_rendering'] ) && in_array( $options['juiz_sps_icon_rendering'], array( 'auto', 'svg', 'font' ), true ) ? $options['juiz_sps_icon_rendering'] : 'font';
+
+	// new options (2.4.0) - Existing sites without the value keep the previous behavior (always).
+	$newoptions['juiz_sps_assets_loading'] = isset( $options['juiz_sps_assets_loading'] ) && in_array( $options['juiz_sps_assets_loading'], array( 'always', 'auto' ), true ) ? $options['juiz_sps_assets_loading'] : 'always';
+
+	$newoptions['juiz_sps_order'] = isset( $options['juiz_sps_order'] ) ? juiz_sps_sanitize_network_order( $options['juiz_sps_order'] ) : array();
 
 	$newoptions['juiz_sps_version'] = JUIZ_SPS_VERSION;
 	
@@ -180,7 +211,12 @@ function juiz_sps_setting_radio_style_choice() {
 	/**
 	 * Some clean up in this first form element. (TODO: could be done somewhere else)
 	 */
-	if ( isset( $_GET['action'] ) && $_GET['action'] === 'reset-options' ) {
+	// Needs a nonce (CSRF): add &_wpnonce=<wp_create_nonce('jsps-reset-options')> to the URL.
+	if (
+		isset( $_GET['action'], $_GET['_wpnonce'] ) && $_GET['action'] === 'reset-options'
+		&& current_user_can( 'manage_options' )
+		&& wp_verify_nonce( sanitize_text_field( wp_unslash( $_GET['_wpnonce'] ) ), 'jsps-reset-options' )
+	) {
 		jsps_delete_plugin_options();
 	}
 
@@ -654,6 +690,46 @@ function juiz_sps_setting_radio_use_css() {
 }
 }
 
+// Radio fields for the icons rendering mode (since 2.5.0).
+if ( ! function_exists( 'juiz_sps_setting_radio_icon_rendering' ) ) {
+function juiz_sps_setting_radio_icon_rendering() {
+	$options = jsps_get_option();
+	$mode    = is_array( $options ) && isset( $options['juiz_sps_icon_rendering'] ) && in_array( $options['juiz_sps_icon_rendering'], array( 'auto', 'svg', 'font' ), true ) ? $options['juiz_sps_icon_rendering'] : 'font';
+	$choices = array(
+		'auto' => __( 'Automatic: SVG icons when the skin supports them (recommended)', 'juiz-social-post-sharer' ),
+		'svg'  => __( 'Always SVG icons', 'juiz-social-post-sharer' ),
+		'font' => __( 'Icon font (legacy)', 'juiz-social-post-sharer' ),
+	);
+
+	echo '<fieldset>
+			<legend class="screen-reader-text">' . esc_html__( 'How to display the icons?', 'juiz-social-post-sharer' ) . '</legend>';
+
+	foreach ( $choices as $value => $label ) {
+		echo '<p class="juiz_sps_options_p"><input id="jsps_icon_rendering_' . esc_attr( $value ) . '" value="' . esc_attr( $value ) . '" name="' . esc_attr( JUIZ_SPS_SETTING_NAME ) . '[juiz_sps_icon_rendering]" type="radio" ' . checked( $mode, $value, false ) . ' />
+			<label for="jsps_icon_rendering_' . esc_attr( $value ) . '">' . esc_html( $label ) . '</label></p>';
+	}
+
+	echo '</fieldset>';
+}
+}
+
+// Radio fields for the assets loading strategy (since 2.4.0).
+if ( ! function_exists( 'juiz_sps_setting_radio_assets_loading' ) ) {
+function juiz_sps_setting_radio_assets_loading() {
+	$options = jsps_get_option();
+	$mode    = is_array( $options ) && isset( $options['juiz_sps_assets_loading'] ) && 'auto' === $options['juiz_sps_assets_loading'] ? 'auto' : 'always';
+
+	echo '<fieldset>
+			<legend class="screen-reader-text">' . esc_html__( 'Where to load the plugin CSS & JS files?', 'juiz-social-post-sharer' ) . '</legend>
+			<input id="jsps_assets_loading_auto" value="auto" name="' . esc_attr( JUIZ_SPS_SETTING_NAME ) . '[juiz_sps_assets_loading]" type="radio" ' . checked( $mode, 'auto', false ) . ' />
+			<label for="jsps_assets_loading_auto">' . esc_html__( 'Only where buttons are displayed', 'juiz-social-post-sharer' ) . '</label>
+
+			<input id="jsps_assets_loading_always" value="always" name="' . esc_attr( JUIZ_SPS_SETTING_NAME ) . '[juiz_sps_assets_loading]" type="radio" ' . checked( $mode, 'always', false ) . ' />
+			<label for="jsps_assets_loading_always">' . esc_html__( 'On every page (safest with any theme)', 'juiz-social-post-sharer' ) . '</label>
+		</fieldset>';
+}
+}
+
 // Mail section text
 if ( ! function_exists( 'juiz_sps_section_text_mail' ) ) {
 function juiz_sps_section_text_mail() {
@@ -813,7 +889,7 @@ if ( ! function_exists( 'juiz_sps_settings_page' ) ) {
 			</div>
 
 			<div class="jsps-main-body">
-				<?php if ( isset( $_GET['message'] ) && $_GET['message'] = '1337' ) { ?>
+				<?php if ( isset( $_GET['message'] ) && $_GET['message'] === '1337' ) { ?>
 				<div class="error settings-error">
 					<p>
 						<strong><?php echo sprintf( __( 'You must chose at least one %stype of content%s.', 'juiz-social-post-sharer' ), '<a href="#post">', '</a>' ); ?></strong><br>
